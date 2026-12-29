@@ -1,4 +1,4 @@
-<Project>
+﻿<Project>
 
   <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
 
@@ -10,6 +10,7 @@
     <AssemblyName>SsmsExtPoc</AssemblyName>
     <UseWindowsForms>true</UseWindowsForms>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Version>0.2.0</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
 
     <GeneratePkgDefFile>true</GeneratePkgDefFile>
@@ -27,6 +28,7 @@
     <!-- 15.9 = SSMS 19 內建的 VS Shell 版本；只取編譯參考，執行時使用 SSMS 自帶組件 -->
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="15.9.3" ExcludeAssets="runtime" PrivateAssets="all" />
     <Reference Include="System.Design" />
+    <Reference Include="System.Runtime.Serialization" />
   </ItemGroup>
 
   <!-- SSMS 內部組件（非公開 API，SSMS 版本升級時需重新驗證） -->

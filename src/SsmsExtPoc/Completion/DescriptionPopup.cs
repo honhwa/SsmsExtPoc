@@ -11,8 +11,8 @@ namespace SsmsExtPoc.Completion
         private const int Pad = 6;
         private const TextFormatFlags Flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl;
 
-        private readonly Font _titleFont;
-        private readonly Font _bodyFont;
+        private Font _titleFont;
+        private Font _bodyFont;
         private ThemeColors _colors = ThemeColors.Current();
         private string _title = string.Empty;
         private string _body = string.Empty;
@@ -22,6 +22,15 @@ namespace SsmsExtPoc.Completion
             _bodyFont = font;
             _titleFont = new Font(font, FontStyle.Bold);
             DoubleBuffered = true;
+        }
+
+        public void SetFont(Font font)
+        {
+            _bodyFont.Dispose();
+            _titleFont.Dispose();
+            _bodyFont = font;
+            _titleFont = new Font(font, FontStyle.Bold);
+            Invalidate();
         }
 
         public void ApplyTheme(ThemeColors colors)
@@ -50,7 +59,7 @@ namespace SsmsExtPoc.Completion
             if (item == null)
                 return string.Empty;
             if (item.Kind == Snippets.Kind)
-                return item.InsertText;
+                return string.IsNullOrWhiteSpace(item.Description) ? item.InsertText : item.Description + "\r\n\r\n" + item.InsertText;
             if (!item.DescriptionLoaded)
                 return "…";
 

@@ -12,8 +12,10 @@ namespace SsmsExtPoc.Completion
         private const int PopupWidth = 420;
         private const int GlyphWidth = 22;
 
-        private readonly ListBox _list;
-        private readonly Font _glyphFont;
+        private readonly NoFocusListBox _list;
+        private Font _glyphFont;
+        private float _fontSize;
+        private Font _listFont;
         private readonly DescriptionPopup _description;
         private ThemeColors _colors;
         private IWin32Window _owner;
@@ -25,22 +27,20 @@ namespace SsmsExtPoc.Completion
         {
             Padding = new Padding(1);
 
-            _list = new ListBox
+            _list = new NoFocusListBox
             {
                 Dock = DockStyle.Fill,
                 BorderStyle = BorderStyle.None,
                 IntegralHeight = false,
                 DrawMode = DrawMode.OwnerDrawFixed,
-                Font = new Font("Consolas", 9.75f),
-                ItemHeight = 18,
             };
-            _glyphFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
+            ApplyFontSize(Settings.PocSettings.DefaultListFontSize);
             _list.DrawItem += OnDrawItem;
-            _list.DoubleClick += (s, e) => CommitRequested?.Invoke(this, EventArgs.Empty);
+            _list.ItemDoubleClicked += (s, e) => CommitRequested?.Invoke(this, EventArgs.Empty);
             _list.SelectedIndexChanged += (s, e) => UpdateDescription();
             Controls.Add(_list);
 
-            _description = new DescriptionPopup(new Font("Segoe UI", 9f));
+            _description = new DescriptionPopup(DescriptionFont(_fontSize));
             ApplyTheme(ThemeColors.Current());
         }
 
@@ -72,9 +72,15 @@ namespace SsmsExtPoc.Completion
             var colors = ThemeColors.Current();
             if (!colors.Equals(_colors))
                 ApplyTheme(colors);
+            float fontSize = Settings.PocSettings.ListFontSize;
+            if (fontSize != _fontSize)
+            {
+                ApplyFontSize(fontSize);
+                _description.SetFont(DescriptionFont(fontSize));
+            }
 
             int rows = Math.Max(1, Math.Min(MaxVisibleRows, _list.Items.Count));
-            var size = new Size(PopupWidth, rows * _list.ItemHeight + Padding.Vertical);
+            var size = new Size((int)(PopupWidth * _fontSize / Settings.PocSettings.DefaultListFontSize), rows * _list.ItemHeight + Padding.Vertical);
 
             var area = Screen.FromPoint(wordTopLeft).WorkingArea;
             int x = Math.Max(area.Left, Math.Min(wordTopLeft.X, area.Right - size.Width));
@@ -173,14 +179,63 @@ namespace SsmsExtPoc.Completion
             TextRenderer.DrawText(g, label, e.Font, labelRect, dim, flags);
         }
 
+        /// <summary>以預設 9.75 點為基準等比例調整列高與類型色塊字型。</summary>
+        private void ApplyFontSize(float size)
+        {
+            _fontSize = size;
+            var old = _listFont;
+            _listFont = new Font("Consolas", size);
+            _list.Font = _listFont;
+            _list.ItemHeight = _listFont.Height + 3;
+            old?.Dispose();
+            _glyphFont?.Dispose();
+            _glyphFont = new Font("Segoe UI", 7.5f * size / Settings.PocSettings.DefaultListFontSize, FontStyle.Bold);
+        }
+
+        private static Font DescriptionFont(float listSize) => new Font("Segoe UI", Math.Max(6f, listSize - 0.75f));
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
                 _description.Dispose();
                 _glyphFont.Dispose();
+                _listFont.Dispose();
             }
             base.Dispose(disposing);
+        }
+
+        /// <summary>點選時不取得焦點：ListBox 預設會 SetFocus，編輯器失去焦點就會關閉清單。單擊選取，雙擊插入。</summary>
+        private sealed class NoFocusListBox : ListBox
+        {
+            private const int WM_MOUSEACTIVATE = 0x0021;
+            private const int WM_LBUTTONDOWN = 0x0201;
+            private const int WM_LBUTTONDBLCLK = 0x0203;
+            private const int MA_NOACTIVATE = 3;
+
+            public event EventHandler ItemDoubleClicked;
+
+            protected override void WndProc(ref Message m)
+            {
+                switch (m.Msg)
+                {
+                    case WM_MOUSEACTIVATE:
+                        m.Result = (IntPtr)MA_NOACTIVATE;
+                        return;
+                    case WM_LBUTTONDOWN:
+                    case WM_LBUTTONDBLCLK:
+                        long lp = m.LParam.ToInt64();
+                        int index = IndexFromPoint((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF));
+                        if (index >= 0 && index < Items.Count)
+                        {
+                            SelectedIndex = index;
+                            if (m.Msg == WM_LBUTTONDBLCLK)
+                                ItemDoubleClicked?.Invoke(this, EventArgs.Empty);
+                        }
+                        return;
+                }
+                base.WndProc(ref m);
+            }
         }
     }
 }

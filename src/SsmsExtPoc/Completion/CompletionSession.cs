@@ -18,7 +18,6 @@ namespace SsmsExtPoc.Completion
     /// <summary>單一查詢視窗的補完狀態：觸發、取得候選、篩選、確認。</summary>
     internal sealed class CompletionSession : IDisposable
     {
-        private const int DebounceMs = 150;
 
         private readonly IVsTextView _view;
         private readonly ISqlToolsWindowWithConnectionState _window;
@@ -30,6 +29,7 @@ namespace SsmsExtPoc.Completion
         private int _line;
         private int _startCol;
         private int _requestId;
+        private TextSpan? _surround;
         private string _lastDatabase;
         private readonly HashSet<CompletionItem> _describing = new HashSet<CompletionItem>();
         private volatile CompletionItem _wantedDescription;
@@ -38,7 +38,7 @@ namespace SsmsExtPoc.Completion
         {
             _view = view;
             _window = window;
-            _debounce = new Timer { Interval = DebounceMs };
+            _debounce = new Timer { Interval = PocSettings.DefaultCompletionDelayMs };
             _debounce.Tick += (s, e) =>
             {
                 ThreadHelper.ThrowIfNotOnUIThread();
@@ -58,7 +58,7 @@ namespace SsmsExtPoc.Completion
 
             if (IsActive)
             {
-                if (SqlText.IsIdentifierChar(ch))
+                if (SqlText.IsIdentifierChar(ch) && _surround == null)
                 {
                     Refilter();
                     return;
@@ -72,7 +72,7 @@ namespace SsmsExtPoc.Completion
                 return;
             }
 
-            if (ch == ' ' && IsAfterOn())
+            if (ch == ' ' && PocSettings.JoinSuggestionsEnabled && IsAfterOn())
             {
                 _debounce.Stop();
                 Fetch(joinsOnly: true);
@@ -82,6 +82,7 @@ namespace SsmsExtPoc.Completion
             if (SqlText.IsIdentifierChar(ch) && TryGetWord(out _, out _, out string word) && !char.IsDigit(word[0]))
             {
                 _debounce.Stop();
+                _debounce.Interval = Math.Max(1, PocSettings.CompletionDelayMs);
                 _debounce.Start();
             }
             else
@@ -96,7 +97,7 @@ namespace SsmsExtPoc.Completion
             ThreadHelper.ThrowIfNotOnUIThread();
             if (!IsActive)
                 return;
-            if (ErrorHandler.Failed(_view.GetCaretPos(out int line, out int col)) || line != _line || col < _startCol)
+            if (_surround != null || ErrorHandler.Failed(_view.GetCaretPos(out int line, out int col)) || line != _line || col < _startCol)
             {
                 Dismiss();
                 return;
@@ -124,6 +125,8 @@ namespace SsmsExtPoc.Completion
             ThreadHelper.ThrowIfNotOnUIThread();
 
             var item = _popup?.SelectedItem;
+            if (_surround != null)
+                return CommitSurround(item);
             if (item == null || ErrorHandler.Failed(_view.GetCaretPos(out int line, out int col)) || line != _line || col < _startCol)
             {
                 Dismiss();
@@ -131,6 +134,13 @@ namespace SsmsExtPoc.Completion
             }
 
             _view.GetBuffer(out IVsTextLines buffer);
+            if (item.Kind == Snippets.Kind && Snippets.Find(item.DisplayText) is Snippet snippet)
+            {
+                Dismiss();
+                if (SnippetInserter.Insert(_view, buffer, snippet, line, _startCol, line, col, string.Empty))
+                    Log.Write($"Snippet expanded: {snippet.Shortcut}");
+                return true;
+            }
             string insert = item.InsertText + AliasFor(item, buffer, line, col);
             IntPtr text = Marshal.StringToCoTaskMemUni(insert);
             try
@@ -163,9 +173,60 @@ namespace SsmsExtPoc.Completion
             return alias == null ? string.Empty : " " + alias;
         }
 
+        /// <summary>Ctrl+K, Ctrl+S：有選取文字時列出含 $SELECTED$ 的片段；沒有選取或沒有這類片段時交給 SSMS。</summary>
+        public bool TryShowSurround()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (ErrorHandler.Failed(_view.GetSelection(out int anchorLine, out int anchorCol, out int endLine, out int endCol)))
+                return false;
+            var span = Normalize(anchorLine, anchorCol, endLine, endCol);
+            if (span.iStartLine == span.iEndLine && span.iStartIndex == span.iEndIndex)
+                return false;
+            var items = Snippets.All.Where(s => s.WrapsSelection).Select(SnippetItem).ToList();
+            if (items.Count == 0)
+            {
+                Log.Write("Surround: no snippet contains " + Snippet.SelectedMarker + "; using SSMS Surround With.");
+                return false;
+            }
+
+            Dismiss();
+            _surround = span;
+            _line = span.iStartLine;
+            _startCol = span.iStartIndex;
+            _all = items;
+            EnsurePopup();
+            _popup.SetItems(items);
+            ShowPopup();
+            return true;
+        }
+
+        private bool CommitSurround(CompletionItem item)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var span = _surround.Value;
+            Dismiss();
+            var snippet = item == null ? null : Snippets.Find(item.DisplayText);
+            if (snippet == null || ErrorHandler.Failed(_view.GetBuffer(out IVsTextLines buffer)))
+                return true;
+            if (ErrorHandler.Failed(buffer.GetLineText(span.iStartLine, span.iStartIndex, span.iEndLine, span.iEndIndex, out string selected)))
+                return true;
+            if (SnippetInserter.Insert(_view, buffer, snippet, span.iStartLine, span.iStartIndex, span.iEndLine, span.iEndIndex, selected))
+                Log.Write($"Snippet wrapped selection: {snippet.Shortcut}");
+            return true;
+        }
+
+        private static TextSpan Normalize(int aLine, int aCol, int bLine, int bCol)
+        {
+            bool aFirst = aLine < bLine || (aLine == bLine && aCol <= bCol);
+            return aFirst
+                ? new TextSpan { iStartLine = aLine, iStartIndex = aCol, iEndLine = bLine, iEndIndex = bCol }
+                : new TextSpan { iStartLine = bLine, iStartIndex = bCol, iEndLine = aLine, iEndIndex = aCol };
+        }
+
         public void Dismiss()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            _surround = null;
             _debounce.Stop();
             _requestId++;
             if (_popup != null && _popup.IsShown)
@@ -233,6 +294,8 @@ namespace SsmsExtPoc.Completion
                     Log.Write("Join suggestion error: " + result.JoinError);
                 if (id != _requestId)
                     return;
+                if (!PocSettings.JoinSuggestionsEnabled)
+                    result.Joins = null;
                 if (joinsOnly && (result.Joins == null || result.Joins.Count == 0))
                     return;
                 if (ErrorHandler.Failed(_view.GetCaretPos(out int nowLine, out int nowCol)) || nowLine != line || nowCol < startCol)
@@ -255,14 +318,29 @@ namespace SsmsExtPoc.Completion
             {
                 foreach (var join in result.Joins)
                 {
-                    var item = new CompletionItem(join.Text, join.Text, JoinSuggestion.Kind, null);
-                    item.SetDescription(join.Reason);
+                    var item = JoinItem(join.Text, join.Reason);
+                    if (join.Reversed != null)
+                        item.Alternate = JoinItem(join.Reversed, join.Reason);
                     items.Add(item);
                 }
             }
-            items.AddRange(Snippets.All.Select(s => new CompletionItem(s.Key, s.Value, Snippets.Kind, null)));
+            items.AddRange(Snippets.All.Select(SnippetItem));
             items.AddRange(result.Candidates.Select(c => new CompletionItem(c.Title, SqlText.QuoteIfNeeded(c.Title), c.Type, c)));
             return items;
+        }
+
+        private static CompletionItem SnippetItem(Snippet snippet)
+        {
+            var item = new CompletionItem(snippet.Shortcut, snippet.Body, Snippets.Kind, null);
+            item.SetDescription(snippet.Description);
+            return item;
+        }
+
+        private static CompletionItem JoinItem(string text, string reason)
+        {
+            var item = new CompletionItem(text, text, JoinSuggestion.Kind, null);
+            item.SetDescription(reason);
+            return item;
         }
 
         /// <summary>只為目前選取的項目在背景計算說明；選取已移開的請求直接略過。</summary>
@@ -342,12 +420,15 @@ namespace SsmsExtPoc.Completion
             if (prefix.Length == 0)
                 return _all.Where(i => i.Kind != Snippets.Kind).ToList();
 
-            var starts = _all.Where(i => i.DisplayText.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-            var contains = _all.Where(i => i.Kind != Snippets.Kind
+            var all = _all.Select(i => i.Alternate != null
+                && !i.DisplayText.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && i.Alternate.DisplayText.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? i.Alternate : i).ToList();
+            var starts = all.Where(i => i.DisplayText.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+            var contains = all.Where(i => i.Kind != Snippets.Kind
                 && !i.DisplayText.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
                 && i.DisplayText.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) >= 0);
             string bare = prefix.Replace("_", string.Empty);
-            var ignoringUnderscore = bare.Length == 0 ? Enumerable.Empty<CompletionItem>() : _all.Where(i => i.Kind != Snippets.Kind
+            var ignoringUnderscore = bare.Length == 0 ? Enumerable.Empty<CompletionItem>() : all.Where(i => i.Kind != Snippets.Kind
                 && i.DisplayText.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) < 0
                 && i.DisplayText.Replace("_", string.Empty).IndexOf(bare, StringComparison.OrdinalIgnoreCase) >= 0)
                 .OrderBy(i => i.DisplayText.Replace("_", string.Empty).StartsWith(bare, StringComparison.OrdinalIgnoreCase) ? 0 : 1);

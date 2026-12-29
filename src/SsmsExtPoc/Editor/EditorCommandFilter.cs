@@ -71,7 +71,7 @@ namespace SsmsExtPoc.Editor
                         return VSConstants.S_OK;
                     if (CompletionOn && TryHandleCompletionKey(cmd))
                         return VSConstants.S_OK;
-                    if (cmd == Cmd.TAB && CompletionOn && !IsNativeCompletionListActive() && _star.TryHandleTab())
+                    if (cmd == Cmd.TAB && CompletionOn && PocSettings.StarExpansionEnabled && !IsNativeCompletionListActive() && _star.TryHandleTab())
                         return VSConstants.S_OK;
                     if (cmd == Cmd.TAB && TryExpandSnippet())
                         return VSConstants.S_OK;
@@ -82,9 +82,14 @@ namespace SsmsExtPoc.Editor
                 }
             }
 
+            var upper = PendingUppercase(cmd, pvaIn);
+
             int hr;
             using (Activity.OnUi("SSMS handling " + cmd, isPoc: false))
                 hr = Forward(ref pguidCmdGroup, nCmdID, nCmdexecopt, pvaIn, pvaOut);
+
+            if (upper != null)
+                ApplyUppercase(upper.Value);
 
             if (CompletionOn)
             {
@@ -126,6 +131,7 @@ namespace SsmsExtPoc.Editor
                     case Cmd.SHOWMEMBERLIST:
                     case Cmd.PARAMINFO:
                     case Cmd.QUICKINFO:
+                    case Cmd.SURROUNDWITH:
                         prgCmds[0].cmdf = OLECMDF_SUPPORTED_ENABLED;
                         return VSConstants.S_OK;
                 }
@@ -185,6 +191,8 @@ namespace SsmsExtPoc.Editor
                 _signature.TriggerNow();
                 return true;
             }
+            if (cmd == Cmd.SURROUNDWITH)
+                return _session.TryShowSurround();
             if (!_session.IsActive)
                 return TryHandleSignatureKey(cmd);
 
@@ -245,6 +253,68 @@ namespace SsmsExtPoc.Editor
             }
         }
 
+        /// <summary>打完分隔字元前，記下游標前要轉大寫的保留字；等字元輸入後再改，Ctrl+Z 一次只還原大小寫。</summary>
+        private (int Line, int Start, string Word, string Upper)? PendingUppercase(Cmd cmd, IntPtr pvaIn)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_session == null || !PocSettings.AutoUppercaseEnabled)
+                return null;
+            try
+            {
+                char delimiter;
+                if (cmd == Cmd.TYPECHAR)
+                    delimiter = (char)(ushort)Marshal.GetObjectForNativeVariant(pvaIn);
+                else if (cmd == Cmd.RETURN)
+                    delimiter = '\n';
+                else if (cmd == Cmd.TAB)
+                    delimiter = '\t';
+                else
+                    return null;
+                if (!KeywordCase.IsDelimiter(delimiter))
+                    return null;
+                if (ErrorHandler.Failed(_view.GetCaretPos(out int line, out int col)) || col == 0 || ErrorHandler.Failed(_view.GetBuffer(out IVsTextLines buffer)))
+                    return null;
+                if (ErrorHandler.Failed(buffer.GetLineText(line, 0, line, col, out string before)))
+                    return null;
+                buffer.GetLengthOfLine(line, out int length);
+                string next = string.Empty;
+                if (col < length)
+                    buffer.GetLineText(line, col, line, col + 1, out next);
+
+                int start = KeywordCase.FindWord(before, string.IsNullOrEmpty(next) ? '\0' : next[0], delimiter, PocSettings.UppercaseFunctionsEnabled, out string upper);
+                if (start < 0)
+                    return null;
+                if (ErrorHandler.Failed(buffer.GetLineText(0, 0, line, start, out string textBefore)) || SqlText.IsInStringOrComment(textBefore))
+                    return null;
+                return (line, start, before.Substring(start), upper);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Keyword uppercase error: " + ex.Message);
+                return null;
+            }
+        }
+
+        private void ApplyUppercase((int Line, int Start, string Word, string Upper) pending)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (ErrorHandler.Failed(_view.GetBuffer(out IVsTextLines buffer)))
+                return;
+            int end = pending.Start + pending.Word.Length;
+            if (ErrorHandler.Failed(buffer.GetLineText(pending.Line, pending.Start, pending.Line, end, out string current)) || current != pending.Word)
+                return;
+
+            IntPtr text = Marshal.StringToCoTaskMemUni(pending.Upper);
+            try
+            {
+                buffer.ReplaceLines(pending.Line, pending.Start, pending.Line, end, text, pending.Upper.Length, new TextSpan[1]);
+            }
+            finally
+            {
+                Marshal.FreeCoTaskMem(text);
+            }
+        }
+
         private bool TryExpandSnippet()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
@@ -262,26 +332,15 @@ namespace SsmsExtPoc.Editor
 
             int start = SqlText.FindWordStart(before);
             string word = before.Substring(start);
-            if (word.Length == 0 || !Snippets.All.TryGetValue(word, out string expansion))
+            var snippet = word.Length == 0 ? null : Snippets.Find(word);
+            if (snippet == null)
                 return false;
             if (ErrorHandler.Succeeded(buffer.GetLineText(0, 0, line, col, out string textBefore)) && SqlText.IsInStringOrComment(textBefore))
                 return false;
+            if (!SnippetInserter.Insert(_view, buffer, snippet, line, start, line, col, string.Empty))
+                return Skip("ReplaceLines failed");
 
-            IntPtr text = Marshal.StringToCoTaskMemUni(expansion);
-            try
-            {
-                var changed = new TextSpan[1];
-                int hr = buffer.ReplaceLines(line, start, line, col, text, expansion.Length, changed);
-                if (ErrorHandler.Failed(hr))
-                    return Skip($"ReplaceLines failed (0x{hr:X8})");
-                _view.SetCaretPos(changed[0].iEndLine, changed[0].iEndIndex);
-            }
-            finally
-            {
-                Marshal.FreeCoTaskMem(text);
-            }
-
-            Log.Write($"Snippet expanded: {word}");
+            Log.Write($"Snippet expanded: {snippet.Shortcut}");
             return true;
         }
 

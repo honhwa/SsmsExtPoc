@@ -18,5 +18,7 @@ namespace SsmsExtPoc
         public const int ToggleCompletion = 0x0103;
         public const int RefreshCompletion = 0x0104;
         public const int ToggleAutoAlias = 0x0105;
+        public const int ToggleAutoUppercase = 0x0106;
+        public const int EditSnippets = 0x0107;
     }
 }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.SqlServer.Management.SqlParser.Metadata;
@@ -10,6 +10,8 @@ namespace SsmsExtPoc.Completion
     internal sealed class JoinCondition
     {
         public string Text;
+        /// <summary>左右對調的寫法（較早的資料表在左）；打較早資料表的別名時改用這個。</summary>
+        public string Reversed;
         public string Reason;
     }
 
@@ -24,9 +26,10 @@ namespace SsmsExtPoc.Completion
         /// <param name="line">1-based</param>
         /// <param name="col">1-based</param>
         /// <returns>游標前（略過正在打的單字）不是 ON 時回傳 null。</returns>
+        /// <remarks>ON 後已打「別名.」時，只留該別名在左邊的寫法，並去掉「別名.」（從欄位位置開始插入）。</remarks>
         public static List<JoinCondition> Build(ParseResult parse, string sql, int line, int col)
         {
-            int onEnd = OnEnd(sql, SqlText.OffsetOf(sql, line, col));
+            int onEnd = OnEnd(sql, SqlText.OffsetOf(sql, line, col), out string qualifier);
             if (onEnd < 0)
                 return null;
 
@@ -54,15 +57,40 @@ namespace SsmsExtPoc.Completion
                         result.Add(c);
                 }
             }
+            return qualifier == null ? result : Qualified(result, qualifier);
+        }
+
+        private static List<JoinCondition> Qualified(List<JoinCondition> conditions, string qualifier)
+        {
+            string head = qualifier + ".";
+            var result = new List<JoinCondition>();
+            foreach (var c in conditions)
+            {
+                string text = c.Text.StartsWith(head, StringComparison.OrdinalIgnoreCase) ? c.Text
+                    : c.Reversed.StartsWith(head, StringComparison.OrdinalIgnoreCase) ? c.Reversed
+                    : null;
+                if (text != null)
+                    result.Add(new JoinCondition { Text = text.Substring(head.Length), Reason = c.Reason });
+            }
             return result;
         }
 
-        /// <summary>游標往前略過正在打的單字與空白後，若是 ON 則回傳 ON 結尾的位置，否則 -1。</summary>
-        private static int OnEnd(string sql, int caret)
+        /// <summary>游標往前略過正在打的單字（及「別名.」）與空白後，若是 ON 則回傳 ON 結尾的位置，否則 -1。</summary>
+        private static int OnEnd(string sql, int caret, out string qualifier)
         {
+            qualifier = null;
             int i = caret;
             while (i > 0 && SqlText.IsIdentifierChar(sql[i - 1]))
                 i--;
+            if (i > 0 && sql[i - 1] == '.')
+            {
+                int end = --i;
+                while (i > 0 && SqlText.IsIdentifierChar(sql[i - 1]))
+                    i--;
+                if (i == end)
+                    return -1;
+                qualifier = sql.Substring(i, end - i);
+            }
             if (i > 0 && (sql[i - 1] == '.' || sql[i - 1] == '['))
                 return -1;
             while (i > 0 && char.IsWhiteSpace(sql[i - 1]))
@@ -193,10 +221,10 @@ namespace SsmsExtPoc.Completion
         /// <param name="fromIsOther">true：from 是較早的資料表，輸出時要把新資料表放左邊</param>
         private static JoinCondition Make(IEnumerable<(string From, string To)> pairs, string fromName, string toName, bool fromIsOther, string reason)
         {
-            var parts = pairs.Select(p => fromIsOther
-                ? $"{toName}.{StarExpansion.QuoteColumn(p.To)} = {fromName}.{StarExpansion.QuoteColumn(p.From)}"
-                : $"{fromName}.{StarExpansion.QuoteColumn(p.From)} = {toName}.{StarExpansion.QuoteColumn(p.To)}");
-            return new JoinCondition { Text = string.Join(" AND ", parts), Reason = reason };
+            var list = pairs.Select(p => (From: $"{fromName}.{StarExpansion.QuoteColumn(p.From)}", To: $"{toName}.{StarExpansion.QuoteColumn(p.To)}")).ToList();
+            string forward = string.Join(" AND ", list.Select(p => $"{p.From} = {p.To}"));
+            string backward = string.Join(" AND ", list.Select(p => $"{p.To} = {p.From}"));
+            return new JoinCondition { Text = fromIsOther ? backward : forward, Reversed = fromIsOther ? forward : backward, Reason = reason };
         }
 
         private static List<IColumn> PrimaryKey(ITable table) => table.Columns.Where(c => c.InPrimaryKey).ToList();

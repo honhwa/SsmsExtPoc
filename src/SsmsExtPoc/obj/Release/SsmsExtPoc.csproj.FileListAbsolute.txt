@@ -20,3 +20,4 @@ D:\Work\Project\SsmsExtPoc\src\SsmsExtPoc\obj\Release\ctoFiles.json
 D:\Work\Project\SsmsExtPoc\src\SsmsExtPoc\obj\Release\mergeCto.cache
 D:\Work\Project\SsmsExtPoc\src\SsmsExtPoc\obj\Release\SsmsExtPoc.pkgdef
 D:\Work\Project\SsmsExtPoc\src\SsmsExtPoc\obj\Release\SsmsExtPoc.latest.pkgdef
+D:\Work\Project\SsmsExtPoc\src\SsmsExtPoc\obj\Release\SsmsExtPoc.sourcelink.json

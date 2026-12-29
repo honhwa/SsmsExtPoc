@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel.Design;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -16,13 +16,18 @@ using Task = System.Threading.Tasks.Task;
 namespace SsmsExtPoc
 {
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
-    [InstalledProductRegistration("#110", "#112", "0.1")]
+    [InstalledProductRegistration("#110", "#112", "0.2")]
     [ProvideMenuResource("Menus.ctmenu", 1)]
+    [ProvideOptionPage(typeof(GeneralOptionsPage), "SSMS Ext PoC", "一般", 0, 0, true)]
     [ProvideAutoLoad(VSConstants.UICONTEXT.ShellInitialized_string, PackageAutoLoadFlags.BackgroundLoad)]
     [Guid(PackageGuids.PackageString)]
     public sealed class SsmsExtPocPackage : AsyncPackage
     {
+        internal static SsmsExtPocPackage Instance { get; private set; }
+
         internal DTE2 Dte { get; private set; }
+
+        internal TextViewHooker TextViewHooker => _textViewHooker;
 
         private TextViewHooker _textViewHooker;
         private ObjectExplorerExtender _objectExplorer;
@@ -34,6 +39,7 @@ namespace SsmsExtPoc
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
 
+            Instance = this;
             Log.Initialize(this);
             Log.Write("Package initializing...");
             _stallMonitor = new UiStallMonitor();

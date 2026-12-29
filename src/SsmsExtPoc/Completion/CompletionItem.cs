@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace SsmsExtPoc.Completion
@@ -23,6 +23,9 @@ namespace SsmsExtPoc.Completion
         /// <summary>引擎的 Declaration；說明要用到時才在背景計算（計算時可能查詢資料庫）。</summary>
         public object Source { get; }
 
+        /// <summary>JOIN 條件左右對調的版本；打的字只符合對調版本時改顯示它。</summary>
+        public CompletionItem Alternate { get; set; }
+
         public string Description { get; private set; }
         public bool DescriptionLoaded { get; private set; }
 
@@ -33,19 +36,6 @@ namespace SsmsExtPoc.Completion
         }
 
         public override string ToString() => DisplayText;
-    }
-
-    internal static class Snippets
-    {
-        public const string Kind = "Snippet";
-
-        public static readonly IReadOnlyDictionary<string, string> All = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["ssf"] = "SELECT * FROM ",
-            ["st100"] = "SELECT TOP (100) * FROM ",
-            ["scf"] = "SELECT COUNT(*) FROM ",
-            ["bt"] = "BEGIN TRAN;\r\n\r\n-- ROLLBACK;\r\n-- COMMIT;",
-        };
     }
 
     internal static class SqlText
